@@ -52,12 +52,13 @@
 - 🛡️ 默认卸载主机安全 Agent（原云镜，`YDService` / `YDLive`）
 - 📊 加 `--include-monitor` 同时卸载云监控（`barad_agent` / `sgagent`）
 - 🤖 加 `--include-tat` 同时卸载自动化助手（`tat_agent`）
+- 🧽 始终清理内部安全 Agent（onion，`secu-tcs-agent`）的残留，包括写入 `/etc/ld.so.preload` 的 `libonion` 库
 - 🧹 清理官方卸载程序遗留的定时任务、服务单元、运行时目录、安装包、PID 文件和 cgroup
 - 🔍 卸载后验证文件、进程、服务和定时任务，并复查 Agent 是否重新出现
 - 🌐 不下载额外的卸载脚本，默认中文输出，`--lang en` 切换英文
 - ✅ 已在 140 多台腾讯云服务器、38 个公共镜像上实测，见[实测记录](#-实测记录)
 
-脚本只处理上述三个组件的已知路径。`/usr/local/qcloud` 下镜像初始化用的其他文件保持不变，脚本也不会修改控制台设置或重启系统。
+脚本只处理上述组件的已知路径。`/usr/local/qcloud` 下镜像初始化用的其他文件保持不变，脚本也不会修改控制台设置或重启系统。
 
 <div align="right">
 
@@ -192,6 +193,7 @@ Uninstall-Tencent-Service 1.0.0
 
 ==> 执行计划
   [卸载] 主机安全 Agent（YunJing）
+  [卸载] 内部安全 Agent（onion）
   [保留] 云监控（BaradAgent / Sgagent）
          已安装，加 --include-monitor 可一并卸载。
   [保留] 腾讯云自动化助手（tat_agent）
@@ -199,14 +201,16 @@ Uninstall-Tencent-Service 1.0.0
 
   将自动填写官方卸载程序显示的验证码。
   卸载后控制台会产生 Agent 卸载告警。
+  运行中的进程在重启前仍会加载 onion 库，清理后请重启服务器。
   如需只预览不修改，请加 --dry-run 重新运行。
 
 确认卸载？[y/N] y
 
-==> [1/2] 主机安全 Agent（YunJing）
+==> [1/3] 主机安全 Agent（YunJing）
 ...
 ==> 结果汇总
 [ OK ] 主机安全 Agent（YunJing）：已卸载
+[ OK ] 内部安全 Agent（onion）：已卸载
 [SKIP] 云监控（BaradAgent / Sgagent）：已保留，未选择
 [SKIP] 腾讯云自动化助手（tat_agent）：已保留，未选择
 ```
@@ -255,9 +259,10 @@ sudo bash UTS.sh --force
 3. 预检所选安装目录，拒绝符号链接和含有挂载点的目录。脚本由待卸载组件的进程启动，或运行在其服务 cgroup 中时（例如加 `--include-tat` 后从自动化助手控制台执行），在修改任何内容之前退出
 4. 显示执行计划并等待确认
 5. 主机安全：运行本机的官方 `uninst.sh`（先找 `/usr/local/qcloud/YunJing`，再找 `/var/lib/qcloud/YunJing`），自动填写它显示的验证码。官方程序报告成功但卸载未完成时返回 `6`。之后删除 `/etc/cron.d/yunjing` 和 root crontab 中的保活任务，停止残留进程，删除安装目录、`/var/cache/ydeyes` 等运行时目录、`/tmp` 中的安装包、PID 文件、安装日志和 cgroup，最后在约 5 秒的观察窗口内检查 Agent 是否重新出现
-6. 云监控（`--include-monitor`）：按官方顺序先运行 BaradAgent 的 `barad/admin/uninstall.sh`，再运行 Sgagent 的 `stargate/admin/uninstall.sh`。删除 root crontab 和 `/etc/cron.d/sgagenttask` 中的保活任务，停止 `stargate` 服务和进程，删除 `stargate`、`monitor/barad`、`monitor/python26`、`monitor/config` 以及 `cagent_tools` 链接
-7. 自动化助手（`--include-tat`）：官方卸载脚本需要联网下载，脚本按相同的步骤在本地完成。停止并删除 `tat_agent`、`tat_agent_service`、`tat_install` 的服务和启动项，停止进程，删除安装目录、`/tmp/tat_agent`、`/usr/local/bin/tat_agent` 等链接和 PID 文件
-8. 验证安装目录、进程、服务与启动文件、systemd 单元状态、定时任务和残留文件。全部通过后清理本次生成的服务备份，再按组件汇总结果并返回相应状态
+6. 内部安全 Agent（onion）：删除 root crontab、`/etc/rc.local` 和 `/etc/rc.d/rc.local` 中指向 `/usr/local/sa/agent` 的启动项，停止残留进程。先从 `/etc/ld.so.preload` 及其两份备份中去掉 `libonion` 条目，文件只剩这些条目时整个删除；再删除不属于任何软件包的 `libonion.so` 和 `libonion_security.so*`，并运行 `ldconfig`。系统 bash 通过软件包校验时删除 `bash_onion_*.old` 备份，最后删除 `/usr/local/sa/agent`、`/usr/local/qcloud/onion_check`、安装包和日志
+7. 云监控（`--include-monitor`）：按官方顺序先运行 BaradAgent 的 `barad/admin/uninstall.sh`，再运行 Sgagent 的 `stargate/admin/uninstall.sh`。删除 root crontab 和 `/etc/cron.d/sgagenttask` 中的保活任务，停止 `stargate` 服务和进程，删除 `stargate`、`monitor/barad`、`monitor/python26`、`monitor/config` 以及 `cagent_tools` 链接
+8. 自动化助手（`--include-tat`）：官方卸载脚本需要联网下载，脚本按相同的步骤在本地完成。停止并删除 `tat_agent`、`tat_agent_service`、`tat_install` 的服务和启动项，停止进程，删除安装目录、`/tmp/tat_agent`、`/usr/local/bin/tat_agent` 等链接和 PID 文件
+9. 验证安装目录、进程、服务与启动文件、systemd 单元状态、定时任务和残留文件。全部通过后清理本次生成的服务备份，再按组件汇总结果并返回相应状态
 
 观察窗口按实际经过的时间计算，包含进程扫描耗时；最后一次完整扫描可能使总时长略超 5 秒。退出 `0` 表示本次本地检查通过，不保证将来没有其他程序或控制台策略再次安装 Agent。
 
@@ -268,6 +273,7 @@ sudo bash UTS.sh --force
 - systemd 单元带有厂商停止钩子时，先通过 `/run/systemd/system` 下的临时覆盖清空这些钩子再停止，不执行厂商的停止脚本。Upstart 任务带有 `pre-stop` 或 `post-stop` 时保留该组件并报告失败
 - 定时任务只删除能确认指向所选组件的行。命令过于复杂、无法确认时，保留原文件并提示人工检查
 - 修改 crontab 和 `/etc/cron.d` 文件前再次比对内容，期间有其他改动时保留较新的版本
+- `/etc/ld.so.preload` 只删除 onion 库条目，其他条目原样保留。它是符号链接、不是普通文件或无法改写时，保留 onion 库并报告失败，避免动态链接器去加载不存在的库。属于软件包或无法确认归属的同名库文件同样保留并报告
 
 <div align="right">
 
@@ -371,6 +377,7 @@ journalctl -u uts -f
 - 卸载主机安全后，主机安全控制台中该主机显示为离线，并产生客户端卸载告警
 - 卸载云监控后，控制台中依赖 Agent 的内存、磁盘等监控指标停止更新
 - 卸载自动化助手后，依赖 TAT 的控制台执行命令和在线重置密码不可用，已有的 SSH 登录方式仍可使用
+- 清理 onion 后，已在运行的进程仍映射着 onion 库，直到它们重启。脚本会提示仍加载该库的进程数，建议清理后重启服务器
 
 需要恢复时，按官方文档重新安装对应组件。
 

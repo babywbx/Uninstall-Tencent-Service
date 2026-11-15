@@ -52,12 +52,13 @@ Tencent Cloud servers can have Host Security, Cloud Monitor and Automation Tools
 - 🛡️ Removes the Host Security agent (formerly YunJing, `YDService` / `YDLive`) by default
 - 📊 Add `--include-monitor` to also remove Cloud Monitor (`barad_agent` / `sgagent`)
 - 🤖 Add `--include-tat` to also remove Automation Tools (`tat_agent`)
+- 🧽 Always cleans internal security agent (onion, `secu-tcs-agent`) remnants, including the `libonion` library listed in `/etc/ld.so.preload`
 - 🧹 Cleans up cron jobs, service units, runtime directories, installer packages, PID files and cgroups left by the official uninstallers
 - 🔍 Verifies known files, processes, services and cron jobs after removal, with a short observation window for agent reappearance
 - 🌐 Fetches no additional uninstallers; prints Chinese by default, `--lang en` switches to English. Official vendor programs may contact Tencent Cloud
 - ✅ Tested on more than 140 Tencent Cloud servers across 38 public images, see [Live Test Results](#-live-test-results)
 
-The script only touches the known paths of these three components. Other image initialization files under `/usr/local/qcloud` stay untouched, and the script never changes console settings or reboots the system.
+The script only touches the known paths of these components. Other image initialization files under `/usr/local/qcloud` stay untouched, and the script never changes console settings or reboots the system.
 
 <div align="right">
 
@@ -190,6 +191,7 @@ Mode: uninstall
 
 ==> Plan
   [remove] Host Security agent (YunJing)
+  [remove] Internal security agent (onion)
   [keep]   Cloud Monitor (BaradAgent / Sgagent)
            Installed; add --include-monitor to uninstall it too.
   [keep]   TencentCloud Automation Tools (tat_agent)
@@ -197,14 +199,16 @@ Mode: uninstall
 
   The displayed official uninstall verification code will be entered automatically.
   The console then raises an agent uninstall alert.
+  Running processes keep the onion library loaded until they restart; reboot after cleanup.
   To preview without changes, run again with --dry-run.
 
 Continue? [y/N] y
 
-==> [1/2] Host Security agent (YunJing)
+==> [1/3] Host Security agent (YunJing)
 ...
 ==> Summary
 [ OK ] Host Security agent (YunJing): uninstalled
+[ OK ] Internal security agent (onion): uninstalled
 [SKIP] Cloud Monitor (BaradAgent / Sgagent): kept, not selected
 [SKIP] TencentCloud Automation Tools (tat_agent): kept, not selected
 ```
@@ -253,9 +257,10 @@ Start with the default mode. Use `--force` when an ordinary official uninstaller
 3. Preflight the selected install directories, refusing symlinks and directories that contain mount points. If the script was launched by a process of a component being removed, or runs inside that component's service cgroup (for example, from the Automation Tools console with `--include-tat`), exit before changing anything
 4. Show the plan and wait for confirmation
 5. Host Security: run the local official `uninst.sh` (looking in `/usr/local/qcloud/YunJing` first, then `/var/lib/qcloud/YunJing`) and enter the confirmation code if it displays one. Output buffering is disabled with `stdbuf` so the prompt can be read through a pipe. If the official program reports success but removal is incomplete after a short recheck, return `6` before local cleanup. Otherwise remove the keep-alive jobs in `/etc/cron.d/yunjing` and the root crontab, stop remaining processes, remove known install and runtime directories such as `/var/cache/ydeyes`, installer packages in `/tmp`, PID files, install logs and cgroups, then check for agent reappearance during a 5-second elapsed-time window
-6. Cloud Monitor (`--include-monitor`): following the official order, run BaradAgent's `barad/admin/uninstall.sh`, then Sgagent's `stargate/admin/uninstall.sh`. Remove the keep-alive jobs in the root crontab and `/etc/cron.d/sgagenttask`, stop the `stargate` service and processes, and remove `stargate`, `monitor/barad`, `monitor/python26`, `monitor/config` and the `cagent_tools` link
-7. Automation Tools (`--include-tat`): perform cleanup locally without fetching an external uninstaller. Stop and remove the services and startup entries of `tat_agent`, `tat_agent_service` and `tat_install`, stop the processes, and remove the install directory, `/tmp/tat_agent`, links such as `/usr/local/bin/tat_agent`, and PID files
-8. Verify known install directories, processes, service and startup files, systemd unit states, cron jobs and leftover files. Only after all steps and final verification succeed, remove this run's service backup. Summarize per component and return the matching status
+6. Internal security agent (onion): remove startup entries pointing to `/usr/local/sa/agent` from the root crontab, `/etc/rc.local` and `/etc/rc.d/rc.local`, and stop remaining processes. Drop the `libonion` entries from `/etc/ld.so.preload` and its two backups first, removing a file that holds nothing else; then remove `libonion.so` and `libonion_security.so*` files that belong to no package, and run `ldconfig`. Remove the `bash_onion_*.old` backups when the system bash passes package verification, and finally remove `/usr/local/sa/agent`, `/usr/local/qcloud/onion_check`, the installer package and its log
+7. Cloud Monitor (`--include-monitor`): following the official order, run BaradAgent's `barad/admin/uninstall.sh`, then Sgagent's `stargate/admin/uninstall.sh`. Remove the keep-alive jobs in the root crontab and `/etc/cron.d/sgagenttask`, stop the `stargate` service and processes, and remove `stargate`, `monitor/barad`, `monitor/python26`, `monitor/config` and the `cagent_tools` link
+8. Automation Tools (`--include-tat`): perform cleanup locally without fetching an external uninstaller. Stop and remove the services and startup entries of `tat_agent`, `tat_agent_service` and `tat_install`, stop the processes, and remove the install directory, `/tmp/tat_agent`, links such as `/usr/local/bin/tat_agent`, and PID files
+9. Verify known install directories, processes, service and startup files, systemd unit states, cron jobs and leftover files. Only after all steps and final verification succeed, remove this run's service backup. Summarize per component and return the matching status
 
 The 5-second window is not a limit on total runtime. A scan already in progress and the final verification can take longer. `--timeout` applies to individual managed commands, not the whole scan or run. These checks cover the known components and the observed interval; they cannot guarantee that a later cloud-side policy will never reinstall an agent.
 
@@ -266,6 +271,7 @@ Key safety rules:
 - When a systemd unit has vendor stop hooks, a temporary override under `/run/systemd/system` clears them before stopping, so vendor stop scripts never run. Upstart jobs with `pre-stop` or `post-stop` keep the component and report a failure
 - Only cron lines confirmed to belong to a selected component are removed. When a command is too complex to confirm, the file is kept and manual review is requested
 - Crontab and `/etc/cron.d` files are compared again before writing; if they changed in the meantime, the newer version is kept
+- Only onion entries are removed from `/etc/ld.so.preload`; other entries stay as they are. When it is a symlink, not a regular file or cannot be rewritten, the onion libraries are kept and a failure is reported, so the dynamic linker never points at a missing library. Libraries of the same name that belong to a package, or whose owner cannot be checked, are kept and reported as well
 
 <div align="right">
 
@@ -372,6 +378,7 @@ After an interruption, rerun the script to finish cleanup. Masks left by force m
 - Without Host Security, the server shows as offline in the Host Security console, and a client uninstall alert is raised
 - Without Cloud Monitor, metrics that depend on its agents, such as memory and disk metrics, stop updating in the console
 - Without Automation Tools, console commands and online password reset stop working; SSH remains available
+- After onion cleanup, processes that are already running keep the onion library mapped until they restart. The script reports how many still map it; reboot the server after cleanup
 
 To restore them, reinstall the components following the official documentation.
 
