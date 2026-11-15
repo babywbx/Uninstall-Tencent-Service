@@ -17,6 +17,7 @@ class BackupCleanupTests(UtsFixture):
             + r'''
             MASK_BACKUP="$UTS_TEST_ROOT/var/backups/uts-units.current"
             uninstall_yunjing() { record yunjing; }
+            uninstall_onion() { :; }
             uninstall_monitor() { record monitor; }
             uninstall_tat() { record tat; }
             verify_uninstall() { record verify; }

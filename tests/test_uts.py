@@ -131,6 +131,10 @@ class UtsFixture(unittest.TestCase):
             initctl() { blocked initctl "$@"; }
             chkconfig() { blocked chkconfig "$@"; }
             update-rc.d() { blocked update-rc.d "$@"; }
+            dpkg() { blocked dpkg "$@"; }
+            dpkg-query() { blocked dpkg-query "$@"; }
+            rpm() { blocked rpm "$@"; }
+            ldconfig() { blocked ldconfig "$@"; }
             timeout() { blocked timeout "$@"; }
             unset SECONDS  # decouple guard clock from wall time
             SECONDS=0
@@ -415,10 +419,12 @@ class MainTests(UtsFixture):
         self.assertNotIn(-1, positions, result.stdout)
         self.assertEqual(positions[:3], sorted(positions[:3]))
         steps = [
-            "==> [1/3] Host Security agent (YunJing)",
-            "==> [2/3] Cloud Monitor (BaradAgent / Sgagent)",
-            "==> [3/3] TencentCloud Automation Tools (tat_agent)",
+            "==> [1/4] Host Security agent (YunJing)",
+            "==> [2/4] Internal security agent (onion)",
+            "==> [3/4] Cloud Monitor (BaradAgent / Sgagent)",
+            "==> [4/4] TencentCloud Automation Tools (tat_agent)",
             "[ OK ] Host Security agent (YunJing): previewed",
+            "[ OK ] Internal security agent (onion): previewed",
             "[ OK ] Cloud Monitor (BaradAgent / Sgagent): previewed",
             "[ OK ] TencentCloud Automation Tools (tat_agent): previewed",
             "[ OK ] Dry run finished; nothing was changed.",
@@ -434,6 +440,7 @@ class MainTests(UtsFixture):
 
     STUBBED_MAIN = r"""
         uninstall_yunjing() { step "Host Security agent (YunJing)" "主机安全 Agent（YunJing）"; record yunjing; }
+        uninstall_onion() { step "Internal security agent (onion)" "内部安全 Agent（onion）"; }
         uninstall_monitor() { record monitor; }
         uninstall_tat() { step "TencentCloud Automation Tools (tat_agent)" "腾讯云自动化助手（tat_agent）"; record tat; }
         verify_uninstall() { record verify; }
@@ -515,21 +522,23 @@ class MainTests(UtsFixture):
             "Mode: uninstall",
             "==> Plan",
             "  [remove] Host Security agent (YunJing)",
+            "  [clean]  Internal security agent (onion)\n           Not installed; remnants are still checked and cleaned.",
             "  [keep]   Cloud Monitor (BaradAgent / Sgagent)",
             "           Installed; add --include-monitor to uninstall it too.",
-            "  [clean]  TencentCloud Automation Tools (tat_agent)",
-            "           Not installed; remnants are still checked and cleaned.",
+            "  [clean]  TencentCloud Automation Tools (tat_agent)\n           Not installed; remnants are still checked and cleaned.",
             "  The displayed official uninstall verification code will be entered automatically.",
             "  Without tat_agent, console commands and online password reset stop working.",
             "  To preview without changes, run again with --dry-run.",
         ]
         summary = [
-            "==> [1/3] Host Security agent (YunJing)",
-            "==> [2/3] TencentCloud Automation Tools (tat_agent)",
-            "==> [3/3] Verification",
+            "==> [1/4] Host Security agent (YunJing)",
+            "==> [2/4] Internal security agent (onion)",
+            "==> [3/4] TencentCloud Automation Tools (tat_agent)",
+            "==> [4/4] Verification",
             "[ OK ] No agent files, processes, services or cron entries remain.",
             "==> Summary",
             "[ OK ] Host Security agent (YunJing): uninstalled",
+            "[ OK ] Internal security agent (onion): not installed, remnants checked",
             "[SKIP] Cloud Monitor (BaradAgent / Sgagent): kept, not selected",
             "[ OK ] TencentCloud Automation Tools (tat_agent): not installed, remnants checked",
             "[ OK ] Uninstall-Tencent-Service: local uninstall verified.",
@@ -676,6 +685,7 @@ class MainTests(UtsFixture):
                 result = self.run_shell(
                     f"uninstall_yunjing() {{ record yunjing; return {status}; }}\n"
                     + r"""
+                    uninstall_onion() { record onion; }
                     uninstall_monitor() { record monitor; }
                     uninstall_tat() { record tat; }
                     verify_uninstall() { record verify; }
@@ -683,13 +693,13 @@ class MainTests(UtsFixture):
                     + f"main {options}\n"
                 )
                 self.assertEqual(result.returncode, status if status in (6, 124, 137) else 1, result.stdout + result.stderr)
-                expected = ["yunjing"] + (["monitor", "tat", "verify"] if continued else [])
+                expected = ["yunjing"] + (["onion", "monitor", "tat", "verify"] if continued else [])
                 self.assertEqual(self.events.read_text().splitlines(), expected)
                 self.assertIn(f"Host Security agent (YunJing) uninstall is incomplete ({status})", result.stderr)
-                self.assertEqual("optional components were not processed" in result.stderr, not continued)
+                self.assertEqual("the remaining components were not processed" in result.stderr, not continued)
                 self.assertNotIn("local uninstall verified", result.stdout)
                 self.assertIn(f"[FAIL] Host Security agent (YunJing): incomplete (exit {status})", result.stdout)
-                self.assertEqual(result.stdout.count(": not processed"), 0 if continued else 2)
+                self.assertEqual(result.stdout.count(": not processed"), 0 if continued else 3)
                 self.assertIn("Uninstall-Tencent-Service: incomplete.", result.stderr)
 
     def test_optional_component_timeout_stops_remaining_work(self):
@@ -698,6 +708,7 @@ class MainTests(UtsFixture):
                 with self.subTest(component=component, status=status):
                     result = self.run_shell(
                         "uninstall_yunjing() { :; }\n"
+                        "uninstall_onion() { :; }\n"
                         "uninstall_monitor() { record monitor; }\n"
                         "uninstall_tat() { record tat; }\n"
                         f"uninstall_{component}() {{ record {component}; return {status}; }}\n"
@@ -783,10 +794,10 @@ class MainTests(UtsFixture):
         )
 
     def test_verified_only_when_no_step_or_verification_failed(self):
-        for failing in (None, "uninstall_monitor", "uninstall_tat"):
+        for failing in (None, "uninstall_onion", "uninstall_monitor", "uninstall_tat"):
             for verify_rc in (0, 1):
                 with self.subTest(failing=failing, verify_rc=verify_rc):
-                    script = "uninstall_yunjing() { :; }\nuninstall_monitor() { :; }\nuninstall_tat() { :; }\n"
+                    script = "uninstall_yunjing() { :; }\nuninstall_onion() { :; }\nuninstall_monitor() { :; }\nuninstall_tat() { :; }\n"
                     if failing:
                         script += f"{failing}() {{ record failed-{failing}; return 1; }}\n"
                     result = self.run_shell(

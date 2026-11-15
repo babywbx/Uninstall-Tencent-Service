@@ -31,6 +31,11 @@ MONITOR_FILES=(/tmp/stargate.lock /usr/bin/cagent_tools /opt/bin/cagent_tools /v
 TAT_DIRS=(/usr/local/qcloud/tat_agent /var/lib/qcloud/tat_agent)
 TAT_FILES=(/usr/local/bin/tat_agent /usr/sbin/tat_agent /opt/bin/tat_agent /var/run/tat_agent.pid)
 TAT_WORKDIR="/tmp/tat_agent"
+ONION_DIRS=(/usr/local/sa/agent /usr/local/qcloud/onion_check)
+ONION_FILES=(/usr/local/qcloud/onion_check.tgz /usr/local/qcloud/onion.log)
+ONION_PRELOADS=(/etc/ld.so.preload /etc/ld.so.preload_bak /etc/ld.so.preload_bak_onion)
+ONION_LIB_DIRS=(/usr/lib/x86_64-linux-gnu /usr/lib/aarch64-linux-gnu /usr/lib64 /usr/lib /lib/x86_64-linux-gnu /lib/aarch64-linux-gnu /lib64 /lib )
+ONION_RC_FILES=(/etc/rc.d/rc.local /etc/rc.local)
 YUNJING_SERVICES=(YDService YDLive)
 MONITOR_SERVICES=(stargate)
 TAT_SERVICES=(tat_agent tat_agent_service tat_install)
@@ -47,6 +52,7 @@ STEP=0
 STEPS=0
 INSTALLED=" "
 RC_YUNJING=""
+RC_ONION=""
 RC_MONITOR=""
 RC_TAT=""
 
@@ -110,7 +116,8 @@ ${SCRIPT_NAME} ${VERSION}
   -V, --version            显示版本
   -h, --help               显示本帮助
 
-主机安全（YunJing）始终会被卸载。脚本先运行主机上的官方卸载程序，再停止、
+主机安全（YunJing）始终会被卸载，内部安全 Agent（onion）的残留也始终会被清理，
+包括 /etc/ld.so.preload 预加载的 libonion 库。脚本先运行主机上的官方卸载程序，再停止、
 删除并验证剩余内容，不会执行 init 停止脚本。
 确认卸载后，会自动填写官方卸载程序显示的验证码。卸载后复查 5 秒。
 失败时保留服务备份，成功验证后删除本次运行创建的备份。
@@ -146,9 +153,10 @@ Options:
   -V, --version            Show the version
   -h, --help               Show this help message
 
-Host Security (YunJing) is always uninstalled. Runs the official uninstallers found
-on the host, then stops, removes and verifies the remnants locally. Init stop
-scripts are never executed.
+Host Security (YunJing) is always uninstalled, and internal security agent (onion)
+remnants are always cleaned, including the libonion library preloaded through
+/etc/ld.so.preload. Runs the official uninstallers found on the host, then stops,
+removes and verifies the remnants locally. Init stop scripts are never executed.
 After confirmation, automatically enters the code displayed by the official uninstaller.
 Checks for agent reappearance for 5 seconds after removal.
 Service backups are kept on failure; this run's backups are removed after successful verification.
@@ -353,6 +361,7 @@ require_terminal() {
 component_name() {
   case "$1" in
     yunjing) msg "Host Security agent (YunJing)" "主机安全 Agent（YunJing）" ;;
+    onion) msg "Internal security agent (onion)" "内部安全 Agent（onion）" ;;
     monitor) msg "Cloud Monitor (BaradAgent / Sgagent)" "云监控（BaradAgent / Sgagent）" ;;
     tat) msg "TencentCloud Automation Tools (tat_agent)" "腾讯云自动化助手（tat_agent）" ;;
   esac
@@ -360,7 +369,7 @@ component_name() {
 
 component_selected() {
   case "$1" in
-    yunjing) return 0 ;;
+    yunjing|onion) return 0 ;;
     monitor) [[ "${INCLUDE_MONITOR}" -eq 1 ]] ;;
     tat) [[ "${INCLUDE_TAT}" -eq 1 ]] ;;
   esac
@@ -371,6 +380,13 @@ component_installed() {
   local -a paths=() services=()
   case "$1" in
     yunjing) paths=("${YUNJING_DIRS[@]}"); services=("${YUNJING_SERVICES[@]}") ;;
+    onion)
+      paths=("${ONION_DIRS[@]}" "${ONION_FILES[@]}")
+      for path in "${ONION_PRELOADS[@]}"; do
+        onion_preloaded "${path}" && return 0
+      done
+      [[ -z "$(onion_libraries)$(onion_bash_backups)" ]] || return 0
+      ;;
     monitor)
       while IFS= read -r path; do paths+=("${path}"); done < <(monitor_targets)
       services=("${MONITOR_SERVICES[@]}")
@@ -380,7 +396,7 @@ component_installed() {
   for path in "${paths[@]}"; do
     path_present "${path}" && return 0
   done
-  [[ -n "$(service_files "${services[@]}")" ]]
+  [[ -n "$(service_files ${services[@]+"${services[@]}"})" ]]
 }
 
 row() {
@@ -408,7 +424,7 @@ show_plan() {
   msg "Mode: ${mode}" "模式：${mode}"
   printf '%s\n' "${MSG}"
   section "Plan" "执行计划"
-  for component in yunjing monitor tat; do
+  for component in yunjing onion monitor tat; do
     component_name "${component}"
     name="${MSG}"
     flag="--include-${component}"
@@ -442,6 +458,10 @@ show_plan() {
   fi
   if [[ "${INCLUDE_TAT}" -eq 1 ]]; then
     msg "Without tat_agent, console commands and online password reset stop working." "卸载自动化助手后，控制台执行命令和在线重置密码将无法使用。"
+    printf '  %s\n' "${MSG}"
+  fi
+  if [[ "${INSTALLED}" == *" onion "* ]]; then
+    msg "Running processes keep the onion library loaded until they restart; reboot after cleanup." "运行中的进程在重启前仍会加载 onion 库，清理后请重启服务器。"
     printf '  %s\n' "${MSG}"
   fi
   if [[ "${FORCE}" -eq 1 ]]; then
@@ -571,7 +591,7 @@ monitor_targets() {
 }
 
 selected_dirs() {
-  printf '%s\n' "${YUNJING_DIRS[@]}" "${YUNJING_RUNTIME[@]}"
+  printf '%s\n' "${YUNJING_DIRS[@]}" "${YUNJING_RUNTIME[@]}" "${ONION_DIRS[@]}"
   if [[ "${INCLUDE_MONITOR}" -eq 1 ]]; then
     monitor_targets
   fi
@@ -591,7 +611,7 @@ selected_services() {
 }
 
 selected_cron_patterns() {
-  printf '%s\n' /qcloud/YunJing/
+  printf '%s\n' /qcloud/YunJing/ /sa/agent/
   if [[ "${INCLUDE_MONITOR}" -eq 1 ]]; then
     printf '%s\n' /qcloud/stargate/ /qcloud/monitor/barad/ /qcloud/monitor/python26/
   fi
@@ -645,7 +665,7 @@ remove_cgroups() {
 }
 
 selected_leftovers() {
-  printf '%s\n' "${YUNJING_FILES[@]}"
+  printf '%s\n' "${YUNJING_FILES[@]}" "${ONION_FILES[@]}"
   if [[ "${INCLUDE_MONITOR}" -eq 1 ]]; then
     printf '%s\n' "${MONITOR_FILES[@]}"
   fi
@@ -1327,7 +1347,7 @@ is_agent_process() {
         done
       } <"${entry}/cmdline" 2>/dev/null
       case "${script##*/}" in
-        start.sh|stop.sh|restart.sh|trystart.sh|startYD.sh|stopYDCore.sh|YDCrontab.sh|self_update.sh|install.sh|init_install.sh)
+        start.sh|stop.sh|restart.sh|trystart.sh|startYD.sh|stopYDCore.sh|YDCrontab.sh|self_update.sh|install.sh|init_install.sh|watchdog.sh|secu-tcs-agent-mon-safe.sh|check.sh)
           if [[ "${script}" != /* ]]; then
             cwd="$(readlink -- "${entry}/cwd" 2>/dev/null)" || {
               warn "Cannot inspect working directory for PID ${entry##*/}." "无法检查 PID ${entry##*/} 的工作目录。"
@@ -1477,7 +1497,7 @@ cron_agent_line() {
   local comment_re='^[[:space:]]+(#.*)?$'
   local shell_re='^((/(usr/)?bin/)?(sh|bash|dash))[[:space:]]+(--[[:space:]]+)?(.+)$'
   local executable_re="^['\"]?([^[:space:]'\";&|]+)['\"]?([[:space:]].*)?$"
-  local -a directories=("${YUNJING_DIRS[@]}" "${STARGATE_DIRS[@]}" "${TAT_DIRS[@]}")
+  local -a directories=("${YUNJING_DIRS[@]}" "${STARGATE_DIRS[@]}" "${TAT_DIRS[@]}" "${ONION_DIRS[@]}")
   shift 2
   if [[ "${line}" =~ ${macro_re} ]]; then
     command="${BASH_REMATCH[2]}"
@@ -1807,6 +1827,259 @@ uninstall_yunjing() {
   release_service_masks "${YUNJING_SERVICES[@]}"
 }
 
+onion_library_name() {
+  [[ "${1##*/}" == libonion.so || "${1##*/}" =~ ^libonion_security\.so(\.[0-9]+)*$ ]]
+}
+
+onion_libraries() {
+  local dir="" path=""
+  for dir in "${ONION_LIB_DIRS[@]}"; do
+    for path in "${dir}"/libonion.so "${dir}"/libonion_security.so*; do
+      if path_present "${path}" && onion_library_name "${path}"; then
+        printf '%s\n' "${path}"
+      fi
+    done
+  done
+  return 0
+}
+
+onion_bash_backups() {
+  local path=""
+  for path in /usr/bin/bash_onion_*.old /bin/bash_onion_*.old; do
+    if [[ -f "${path}" && ! -L "${path}" ]]; then
+      printf '%s\n' "${path}"
+    fi
+  done
+  return 0
+}
+
+onion_preloaded() {
+  local line="" entry=""
+  local -a entries=()
+  [[ -f "$1" && -r "$1" ]] || return 1
+  while IFS= read -r line || [[ -n "${line}" ]]; do
+    read -r -a entries <<<"${line//:/ }"
+    for entry in ${entries[@]+"${entries[@]}"}; do
+      if onion_library_name "${entry}"; then return 0; fi
+    done
+  done <"$1"
+  return 1
+}
+
+onion_rc_line() {
+  local agent_re='^[[:space:]]*/usr/local/sa/agent/[^[:space:]]+([[:space:]]|$)'
+  local comment_re='^# secu-tcs-agent (bootstart|monitor), install at '
+  [[ "$1" =~ ${agent_re} || "$1" =~ ${comment_re} ]]
+}
+
+package_file() {
+  local path="" rc=0
+  local -a candidates=("$1")
+  path="$(readlink -f -- "$1" 2>/dev/null)" && candidates+=("${path}")
+  case "$1" in
+    /usr/lib/*) candidates+=("${1#/usr}") ;;
+    /lib/*|/lib64/*) candidates+=("/usr$1") ;;
+  esac
+  for path in "${candidates[@]}"; do
+    rc=0
+    if command_exists dpkg-query; then
+      query dpkg-query -S "${path}" || rc=$?
+    elif command_exists rpm; then
+      query rpm -qf "${path}" || rc=$?
+    else
+      return 1
+    fi
+    [[ "${rc}" -eq 1 ]] || return 0
+  done
+  return 1
+}
+
+bash_intact() {
+  local rc=0
+  if command_exists dpkg; then
+    query dpkg --verify bash || rc=$?
+  elif command_exists rpm; then
+    query rpm -V bash || rc=$?
+  else
+    return 1
+  fi
+  [[ "${rc}" -le 1 && "${QUERY_OUTPUT}${QUERY_ERROR}" != *"not installed"* ]] || return 1
+  ! grep -Eq '^..5[^[:space:]]*[[:space:]].*/bin/bash$' <<<"${QUERY_OUTPUT}"
+}
+
+replace_lines() {
+  local path="$1" current="$2" kept="$3" latest="" replacement="" rc=0
+  [[ "${DRY_RUN}" -eq 0 ]] || return 0
+  latest="$(cat -- "${path}")" || return 1
+  if [[ -L "${path}" || "${latest}" != "${current}" ]]; then
+    warn "File changed during cleanup: ${path}." "清理期间文件有变化：${path}。"
+    return 1
+  fi
+  if [[ -z "${kept//[[:space:]]/}" ]]; then remove_path "${path}"; return $?; fi
+  replacement="$(mktemp "${path%/*}/.uts-edit.XXXXXX")" || return 1
+  if ! cp -p -- "${path}" "${replacement}" || ! printf '%s' "${kept}" >"${replacement}"; then
+    rm -f -- "${replacement}"
+    return 1
+  fi
+  run mv -f -- "${replacement}" "${path}" || rc=$?
+  rm -f -- "${replacement}"
+  return "${rc}"
+}
+
+clean_preload() {
+  local path="$1" current="" kept="" line="" entry="" rest="" found=0 removed=0
+  local -a entries=()
+  path_present "${path}" || return 0
+  if [[ ! -f "${path}" || -L "${path}" ]]; then
+    warn "Refusing non-regular preload file: ${path}." "拒绝处理非普通文件的预加载配置：${path}。"
+    return 1
+  fi
+  safe_parents "${path}" || return 1
+  current="$(cat -- "${path}")" || return 1
+  while IFS= read -r line; do
+    read -r -a entries <<<"${line//:/ }"
+    rest=""
+    found=0
+    for entry in ${entries[@]+"${entries[@]}"}; do
+      if onion_library_name "${entry}"; then
+        found=1
+        removed=1
+        if [[ "${DRY_RUN}" -eq 1 ]]; then
+          preview "remove ${entry} from ${path}" "从 ${path} 删除 ${entry}"
+        else
+          log "Removing ${entry} from ${path}" "正在从 ${path} 删除 ${entry}"
+        fi
+      else
+        rest+="${rest:+ }${entry}"
+      fi
+    done
+    if [[ "${found}" -eq 0 ]]; then
+      kept+="${line}"$'\n'
+    elif [[ -n "${rest}" ]]; then
+      kept+="${rest}"$'\n'
+    fi
+  done <<<"${current}"
+  [[ "${removed}" -eq 1 ]] || return 0
+  replace_lines "${path}" "${current}" "${kept}"
+}
+
+clean_rc_local() {
+  local file="" real="" seen=" " current="" kept="" line="" removed=0 rc=0
+  for file in "${ONION_RC_FILES[@]}"; do
+    path_present "${file}" || continue
+    real="$(readlink -f -- "${file}")" || { warn "Cannot resolve ${file}." "无法解析 ${file}。"; rc=1; continue; }
+    [[ "${seen}" != *" ${real} "* ]] || continue
+    seen+="${real} "
+    if [[ ! -f "${real}" || "${real}" != /etc/* ]]; then
+      warn "Refusing unexpected startup file: ${file} -> ${real}." "拒绝处理异常的启动文件：${file} -> ${real}。"
+      rc=1
+      continue
+    fi
+    safe_parents "${real}" || { rc=1; continue; }
+    current="$(cat -- "${real}")" || { rc=1; continue; }
+    kept=""
+    removed=0
+    while IFS= read -r line; do
+      if onion_rc_line "${line}"; then
+        removed=1
+        if [[ "${DRY_RUN}" -eq 1 ]]; then
+          preview "remove ${real} line: ${line}" "删除 ${real} 中的行：${line}"
+        else
+          log "Removing ${real} line: ${line}" "正在删除 ${real} 中的行：${line}"
+        fi
+      else
+        kept+="${line}"$'\n'
+      fi
+    done <<<"${current}"
+    [[ "${removed}" -eq 1 ]] || continue
+    replace_lines "${real}" "${current}" "${kept}" || { rc=$?; stop_on "${rc}" && return "${rc}"; rc=1; }
+  done
+  return "${rc}"
+}
+
+onion_loaded() {
+  local count=""
+  count="$(grep -ls -e /libonion.so -e /libonion_security.so -- "${PROC_ROOT}"/[0-9]*/maps 2>/dev/null | wc -l)" || count=0
+  printf '%s\n' "${count//[[:space:]]/}"
+}
+
+onion_remnants() {
+  local file="" real="" path="" line="" found=0
+  for path in "${ONION_PRELOADS[@]}"; do
+    if onion_preloaded "${path}"; then
+      warn "The onion library is still listed in ${path}." "${path} 中仍有 onion 库。"
+      found=1
+    fi
+  done
+  for file in "${ONION_RC_FILES[@]}"; do
+    real="$(readlink -f -- "${file}" 2>/dev/null)" || continue
+    [[ -f "${real}" && -r "${real}" ]] || continue
+    while IFS= read -r line; do
+      if onion_rc_line "${line}" && [[ "${line}" != '#'* ]]; then
+        warn "Startup entry remains in ${file}: ${line}" "${file} 中仍有启动项：${line}"
+        found=1
+      fi
+    done <"${real}"
+  done
+  while IFS= read -r path; do
+    package_file "${path}" && continue
+    warn "Leftover onion library remains: ${path}." "onion 库残留仍然存在：${path}。"
+    found=1
+  done < <(onion_libraries)
+  while IFS= read -r path; do
+    warn "Leftover file remains: ${path}." "残留文件仍然存在：${path}。"
+    found=1
+  done < <(onion_bash_backups)
+  return "${found}"
+}
+
+uninstall_onion() {
+  step "Internal security agent (onion)" "内部安全 Agent（onion）"
+  local path="" loaded="" rc=0 removed=0
+  local -a libraries=() backups=()
+  remove_cron_lines /sa/agent/ || return $?
+  clean_rc_local || return $?
+  stop_agent_processes "${ONION_DIRS[@]}" || return 1
+  clean_preload "${ONION_PRELOADS[0]}" || return $?
+  for path in "${ONION_PRELOADS[@]:1}"; do
+    clean_preload "${path}" || { rc=$?; stop_on "${rc}" && return "${rc}"; rc=1; }
+  done
+  while IFS= read -r path; do libraries+=("${path}"); done < <(onion_libraries)
+  for path in ${libraries[@]+"${libraries[@]}"}; do
+    path_present "${path}" || continue
+    if package_file "${path}"; then
+      warn "Keeping ${path}: it belongs to a package or its owner cannot be checked." "保留 ${path}：它属于某个软件包，或无法确认归属。"
+      rc=1
+      continue
+    fi
+    remove_path "${path}" || { rc=$?; stop_on "${rc}" && return "${rc}"; rc=1; continue; }
+    removed=1
+  done
+  if [[ "${removed}" -eq 1 ]] && command_exists ldconfig; then
+    run ldconfig || { rc=$?; stop_on "${rc}" && return "${rc}"; rc=1; }
+  fi
+  while IFS= read -r path; do backups+=("${path}"); done < <(onion_bash_backups)
+  if [[ "${#backups[@]}" -gt 0 ]]; then
+    if bash_intact; then
+      remove_paths file "${backups[@]}" || { rc=$?; stop_on "${rc}" && return "${rc}"; rc=1; }
+    else
+      warn "Keeping ${backups[*]}: the system bash does not match its package. Reinstall bash with the package manager, then run again." \
+        "保留 ${backups[*]}：系统 bash 与软件包不一致，请先用包管理器重新安装 bash，再重新运行。"
+      rc=1
+    fi
+  fi
+  remove_paths tree "${ONION_DIRS[@]}" || { rc=$?; stop_on "${rc}" && return "${rc}"; rc=1; }
+  remove_paths file "${ONION_FILES[@]}" || { rc=$?; stop_on "${rc}" && return "${rc}"; rc=1; }
+  remove_empty_dir /usr/local/sa || { rc=$?; stop_on "${rc}" && return "${rc}"; rc=1; }
+  if [[ "${DRY_RUN}" -eq 0 ]]; then
+    loaded="$(onion_loaded)"
+    if [[ "${loaded}" =~ ^[1-9][0-9]*$ ]]; then
+      warn "${loaded} running processes still map the onion library; reboot to unload it." "仍有 ${loaded} 个运行中的进程加载着 onion 库，重启后才会卸载。"
+    fi
+  fi
+  return "${rc}"
+}
+
 uninstall_monitor() {
   [[ "${INCLUDE_MONITOR}" -eq 1 ]] || return 0
   step "Cloud Monitor (BaradAgent / Sgagent)" "云监控（BaradAgent / Sgagent）"
@@ -1891,6 +2164,7 @@ verify_uninstall() {
   fi
   verify_services "${services[@]}" || found=1
   cron_remnants "${patterns[@]}" || found=1
+  onion_remnants || found=1
   while IFS= read -r path; do
     [[ -n "${path}" ]] || continue
     if path_present "${path}"; then
@@ -1935,6 +2209,7 @@ finish() {
   local verify_rc="$1"
   section "Summary" "结果汇总"
   component_result yunjing "${RC_YUNJING}"
+  component_result onion "${RC_ONION}"
   component_result monitor "${RC_MONITOR}"
   component_result tat "${RC_TAT}"
   printf '\n'
@@ -1976,15 +2251,15 @@ main() {
   show_plan
   confirm
   prune_mask_state || die "Cannot update ${MASK_STATE}. No uninstall was attempted." "无法更新 ${MASK_STATE}，未执行任何卸载。"
-  STEPS=$((1 + INCLUDE_MONITOR + INCLUDE_TAT + 1 - DRY_RUN))
+  STEPS=$((2 + INCLUDE_MONITOR + INCLUDE_TAT + 1 - DRY_RUN))
 
   RC_YUNJING=0
   uninstall_yunjing || RC_YUNJING=$?
   if [[ "${RC_YUNJING}" -ne 0 ]]; then
     component_name yunjing
     if [[ "${FORCE}" -eq 0 ]] || stop_on "${RC_YUNJING}"; then
-      warn "${MSG} uninstall is incomplete (${RC_YUNJING}); optional components were not processed." \
-        "${MSG}卸载未完成（${RC_YUNJING}），未处理可选组件。"
+      warn "${MSG} uninstall is incomplete (${RC_YUNJING}); the remaining components were not processed." \
+        "${MSG}卸载未完成（${RC_YUNJING}），未处理其余组件。"
       FAILURES=1
       finish 1
       exit_status "${RC_YUNJING}"
@@ -1992,10 +2267,11 @@ main() {
     record_failure "${MSG} uninstall is incomplete (${RC_YUNJING})." "${MSG}卸载未完成（${RC_YUNJING}）。"
   fi
 
-  for component in monitor tat; do
+  for component in onion monitor tat; do
     component_selected "${component}" || continue
     rc=0
     case "${component}" in
+      onion) uninstall_onion || rc=$?; RC_ONION="${rc}" ;;
       monitor) uninstall_monitor || rc=$?; RC_MONITOR="${rc}" ;;
       tat) uninstall_tat || rc=$?; RC_TAT="${rc}" ;;
     esac

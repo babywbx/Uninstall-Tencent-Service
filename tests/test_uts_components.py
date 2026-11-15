@@ -202,6 +202,7 @@ class YunjingTests(UtsFixture):
         result = self.run_shell(
             self.local_stubs + ROOT_STAT + EXECUTE + self.real_function("run")
             + r"""
+            uninstall_onion() { :; }
             uninstall_monitor() { record monitor; }
             uninstall_tat() { record tat; }
             verify_uninstall() { record verify; }
@@ -1210,6 +1211,8 @@ class ComponentTests(UtsFixture):
             self.root / "run/ydeyes",
             self.root / "var/run/ydeyes",
             self.root / "var/cache/ydeyes",
+            self.root / "usr/local/sa/agent",
+            self.root / "usr/local/qcloud/onion_check",
         ]
         monitor_dirs = [
             self.root / "usr/local/qcloud/stargate",
@@ -1229,6 +1232,8 @@ class ComponentTests(UtsFixture):
             self.root / "tmp/ydeye_install.log",
             self.root / "var/run/YDService.pid",
             self.root / "var/run/YDLive.pid",
+            self.root / "usr/local/qcloud/onion_check.tgz",
+            self.root / "usr/local/qcloud/onion.log",
         ]
         monitor_leftovers = [
             self.root / "tmp/stargate.lock",
@@ -1262,7 +1267,7 @@ class ComponentTests(UtsFixture):
                     )
                     self.assertEqual(
                         patterns,
-                        ["/qcloud/YunJing/"]
+                        ["/qcloud/YunJing/", "/sa/agent/"]
                         + ["/qcloud/stargate/", "/qcloud/monitor/barad/", "/qcloud/monitor/python26/"] * monitor
                         + ["/qcloud/tat_agent/"] * tat,
                     )
